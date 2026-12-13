@@ -1,0 +1,30 @@
+{
+  "name": "pi-fathom-research",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Two-tool web research for Fathom-Search-4B on Pi and Ollama",
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "start": "pi --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --extension ./index.ts --provider fathom --model fathom-search-4b:latest --tools search_urls,query_url",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "check": "tsc --noEmit",
+    "test:pi": "node --experimental-strip-types --test test/pi.integration.ts",
+    "test:exa": "node --experimental-strip-types --test test/exa.integration.ts",
+    "exa": "env PI_OFFLINE=1 FATHOM_WEB_PROVIDER=exa npm start --"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "22.19.19",
+    "typebox": "1.3.27",
+    "typescript": "5.9.3"
+  }
+}

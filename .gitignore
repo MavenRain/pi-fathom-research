@@ -1,0 +1,8 @@
+node_modules/
+.kanon-*/
+.pi/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+*.log
