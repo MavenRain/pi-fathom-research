@@ -5,15 +5,34 @@ in a dedicated Pi session. The model has two tools. `search_urls` finds
 sources and `query_url` selects short excerpts relevant to a research goal.
 Regular Pi sessions keep their own provider, tools, and prompt.
 
+Both tools run [research.lang](./research.lang) with
+[errand-lang](https://github.com/MavenRain/errand-lang). It validates the
+query, goal and result count, then builds the Ollama or Exa request. The
+TypeScript adapter registers the tools with Pi, sends the request and selects
+excerpts locally. [verify.lang](./verify.lang) runs the offline checks.
+
 ## Install
 
 Use Node.js 22.19 or newer and npm. The locked dependencies include Pi 1.10.
-Clone the project and run each command from the same terminal.
+Both tools also require `langc` on `PATH`. If you already have errand-lang
+installed, skip the compiler build. Building it from source requires Make,
+a C99 compiler, TinyCC (`tcc`) and libtcc. The checks below were tested with
+[errand-lang at 6e2f63e](https://github.com/MavenRain/errand-lang/tree/6e2f63ef95ab55cdcb1518089db327af6e8160a0).
+
+```sh
+git clone https://github.com/MavenRain/errand-lang.git
+make -C errand-lang build
+```
+
+Add the absolute path to `errand-lang/build` to your `PATH` so Pi can find
+`langc`. Then clone the extension and check both errand programs.
 
 ```sh
 git clone https://github.com/MavenRain/pi-fathom-research.git
 cd pi-fathom-research
 npm ci --ignore-scripts
+langc check --json research.lang
+langc check --json verify.lang
 ```
 
 For live research, the shared Ollama service at `127.0.0.1:11434` must have
@@ -59,6 +78,11 @@ the actual context size while the model is running.
 
 ## Data flow
 
+The adapter runs `langc run research.lang main` for each tool call. It writes
+one JSON object to standard input (up to 16 KiB). Only the returned `body`
+goes to the web provider. The search limit and page extraction goal are
+separate fields for local use.
+
 Only `ollama` and `exa` are valid values of `FATHOM_WEB_PROVIDER`. An error
 never switches providers. Exa can return only the first part of a long page.
 The response flags this when the service provides a continuation marker.
@@ -93,14 +117,16 @@ hypothesis, and synonyms alone can miss a relevant passage.
 
 ## Reproduce the checks
 
-After installing the locked dependencies, run the following checks. They use
-fixtures, so you can run them even when the shared model service is busy.
+Run the full offline suite with one command. It uses fixtures, so it works
+even when the shared model service is busy.
 
 ```sh
 npm run check
-npm test
-npm run test:pi
 ```
+
+This runs `langc run verify.lang main`. It checks the research program,
+verifies formatting for both errand files, type-checks the TypeScript and
+runs the unit tests (`npm test`) and Pi integration tests (`npm run test:pi`).
 
 Both integration tests launch Pi with a temporary agent directory and a
 loopback HTTP fixture. For each provider they check all three model requests,

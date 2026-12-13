@@ -1,5 +1,6 @@
 import { extractPassages } from "./evidence.ts";
-import { exaRequest, exaResponse, type WebInput } from "./exa.ts";
+import { exaResponse } from "./exa.ts";
+import { planPage, planSearch } from "./planner.ts";
 
 const maxReply = 4096;
 const maxResponseBytes = 1024 * 1024;
@@ -43,13 +44,6 @@ function compact(value: unknown, size: number): string {
   const text = oneLine(value);
   const chars = Array.from(text);
   return chars.length <= size ? text : chars.slice(0, size - 1).join("").trimEnd() + "…";
-}
-
-function requiredText(text: string, name: string): string {
-  if (typeof text !== "string" || !text.trim() || text.length > 512) {
-    throw new Error(name + " must be 1 to 512 characters.");
-  }
-  return oneLine(text);
 }
 
 function httpFailure(status: number, service: string): Error {
@@ -115,24 +109,23 @@ export function createResearch(options: Options = {}) {
     lastPage = undefined;
   }
 
-  async function post(data: WebInput, signal?: AbortSignal): Promise<unknown> {
+  async function post(path: "web_search" | "web_fetch", body: object, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted();
     const deadline = AbortSignal.timeout(options.timeoutMs ?? 25_000);
     const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const path = "query" in data ? "web_search" : "web_fetch";
     const endpoint = provider === "exa" ? exaEndpoint : base + "/api/experimental/" + path;
     try {
       const response = await request(endpoint, {
         method: "POST",
         redirect: "error",
         headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-        body: JSON.stringify(provider === "exa" ? exaRequest(data) : data),
+        body: JSON.stringify(body),
         signal: active,
       });
       const text = await readResponse(response, service);
       // A response can already be buffered when the user cancels in Pi.
       active.throwIfAborted();
-      if (provider === "exa") return exaResponse(data, text);
+      if (provider === "exa") return exaResponse(path, text);
       return JSON.parse(text);
     } catch (e) {
       signal?.throwIfAborted();
@@ -143,13 +136,9 @@ export function createResearch(options: Options = {}) {
     }
   }
 
-  async function searchUrls(query: string, topK = 5, signal?: AbortSignal) {
-    if (!Number.isInteger(topK) || topK < 1 || topK > 10) {
-      throw new Error("top_k must be an integer from 1 to 10.");
-    }
-    const data = await post({
-      query: requiredText(query, "query"), max_results: topK,
-    }, signal);
+  async function searchUrls(query: string, topK?: number, signal?: AbortSignal) {
+    const { body, limit } = await planSearch(provider, query, topK, signal);
+    const data = await post("web_search", body, signal);
     if (!record(data) || !Array.isArray(data.results)) throw new Error("Invalid " + service + " search response.");
     const results: SearchHit[] = [];
     const seen = new Set<string>();
@@ -167,7 +156,7 @@ export function createResearch(options: Options = {}) {
       if (JSON.stringify({ results: [...results, hit] }).length > maxReply) continue;
       results.push(hit);
       seen.add(key);
-      if (results.length === topK) break;
+      if (results.length === limit) break;
     }
     return { results };
   }
@@ -176,10 +165,10 @@ export function createResearch(options: Options = {}) {
     signal?.throwIfAborted();
     const address = webAddress(url);
     if (!address) throw new Error("Use a public HTTP(S) URL with a domain name and no credentials.");
-    const target = requiredText(goal, "goal");
+    const { body, goal: target } = await planPage(provider, address.href, goal, signal);
     let page = lastPage;
     if (!page || page.url !== address.href || page.expires <= Date.now()) {
-      const data = await post({ url: address.href }, signal);
+      const data = await post("web_fetch", body, signal);
       signal?.throwIfAborted();
       if (!record(data) || typeof data.content !== "string") throw new Error("Invalid " + service + " page response.");
       if (!data.content.trim()) throw new Error("No readable text on this page. Try a different source.");

@@ -1,0 +1,45 @@
+-- Run both tools through the same request planner. Only the body crosses the web boundary.
+def object : List (Prod Text Json) -> Json := fun (fields : List (Prod Text Json)) => jsonObject (fold (fun (kv : Prod Text Json) (m : Map Text Json) => mapInsert m (first kv) (second kv)) mapEmpty fields)
+
+def fieldText : Json -> Text -> Text := fun (j : Json) (k : Text) => option "" (fun (s : Text) => s) (bind (jsonField j k) (fun (v : Json) => jsonAsText v))
+
+def problem : Text -> Json := fun (key : Text) => object [pair "error" (jsonText key)]
+
+def compactWords : Text -> Text := fun (s : Text) => textJoin " " (filter (fun (word : Text) => boolNot (textEq word "")) (textSplit " " (textReplace "\t" " " (textReplace "\n" " " (textReplace "\r" " " (textTrim s))))))
+
+def validText : Text -> Bool := fun (s : Text) => boolAnd (boolNot (textEq (compactWords s) "")) (intLe (natToInt (textLen s)) 512)
+
+def topK : Json -> Int := fun (j : Json) => option 5 (fun (given : Json) => option -1 (fun (n : Int) => n) (jsonAsInt given)) (jsonField j "top_k")
+
+def exaCall : Text -> Json -> Json := fun (method : Text) (args : Json) => object [pair "jsonrpc" (jsonText "2.0"), pair "id" (jsonInt 1), pair "method" (jsonText "tools/call"), pair "params" (object [pair "name" (jsonText method), pair "arguments" args])]
+
+def searchBody : Bool -> Text -> Int -> Json := fun (exa : Bool) (q : Text) (n : Int) => boolIf exa (exaCall "web_search_exa" (object [pair "query" (jsonText q), pair "numResults" (jsonInt n), pair "objective" (jsonText "Find primary sources and specific evidence for this query.")])) (object [pair "query" (jsonText q), pair "max_results" (jsonInt n)])
+
+def searchPlan : Bool -> Text -> Int -> Json := fun (exa : Bool) (q : Text) (n : Int) => boolIf (boolNot (validText q)) (problem "query") (boolIf (boolAnd (intLe 1 n) (intLe n 10)) (object [pair "body" (searchBody exa (compactWords q) n), pair "limit" (jsonInt n)]) (problem "top_k"))
+
+-- The fetch request constructor has no goal argument.
+def pageBody : Bool -> Text -> Json := fun (exa : Bool) (url : Text) => boolIf exa (exaCall "web_fetch_exa" (object [pair "urls" (jsonArray [jsonText url]), pair "maxCharacters" (jsonInt 40000)])) (object [pair "url" (jsonText url)])
+
+def pagePlan : Bool -> Text -> Text -> Json := fun (exa : Bool) (url goal : Text) => boolIf (textEq (textTrim url) "") (problem "url") (boolIf (validText goal) (object [pair "body" (pageBody exa url), pair "goal" (jsonText (compactWords goal))]) (problem "goal"))
+
+def plan : Text -> Text -> Json -> Json := fun (provider tool : Text) (j : Json) => boolIf (boolNot (boolOr (textEq provider "exa") (textEq provider "ollama"))) (problem "provider") (boolIf (textEq tool "search_urls") (searchPlan (textEq provider "exa") (fieldText j "query") (topK j)) (boolIf (textEq tool "query_url") (pagePlan (textEq provider "exa") (fieldText j "url") (fieldText j "goal")) (problem "tool")))
+
+def planText : Text -> Text := fun (line : Text) => jsonPrint (option (problem "json") (fun (j : Json) => plan (fieldText j "provider") (fieldText j "tool") j) (jsonDecode line))
+
+def lawDefaultSearch : Path Text (planText "\{\"provider\":\"ollama\",\"tool\":\"search_urls\",\"query\":\"  SQLite   tables  \"}") "\{\"body\":\{\"max_results\":5,\"query\":\"SQLite tables\"},\"limit\":5}" := refl
+
+def lawExaSearch : Path Text (planText "\{\"provider\":\"exa\",\"tool\":\"search_urls\",\"query\":\"東京 2024\",\"top_k\":10}") "\{\"body\":\{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":\{\"arguments\":\{\"numResults\":10,\"objective\":\"Find primary sources and specific evidence for this query.\",\"query\":\"東京 2024\"},\"name\":\"web_search_exa\"}},\"limit\":10}" := refl
+
+def lawGoalKeptLocal : Path (Prod Text Text) (pair (planText "\{\"provider\":\"ollama\",\"tool\":\"query_url\",\"url\":\"https://example.org/\",\"goal\":\" report   date \"}") (planText "\{\"provider\":\"exa\",\"tool\":\"query_url\",\"url\":\"https://example.org/\",\"goal\":\" report   date \"}")) (pair "\{\"body\":\{\"url\":\"https://example.org/\"},\"goal\":\"report date\"}" "\{\"body\":\{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":\{\"arguments\":\{\"maxCharacters\":40000,\"urls\":[\"https://example.org/\"]},\"name\":\"web_fetch_exa\"}},\"goal\":\"report date\"}") := refl
+
+def lawBadLimits : Path (List Text) (map (fun (n : Text) => planText "\{\"provider\":\"ollama\",\"tool\":\"search_urls\",\"query\":\"source\",\"top_k\":{n}}") ["0", "11", "1.5", "null", "\"3\""]) ["\{\"error\":\"top_k\"}", "\{\"error\":\"top_k\"}", "\{\"error\":\"top_k\"}", "\{\"error\":\"top_k\"}", "\{\"error\":\"top_k\"}"] := refl
+
+def lawInvalidRequests : Path (List Text) (map planText ["broken", "\{\"provider\":\"other\",\"tool\":\"search_urls\"}", "\{\"provider\":\"exa\",\"tool\":\"other\"}", "\{\"provider\":\"ollama\",\"tool\":\"search_urls\",\"query\":\" \"}", "\{\"provider\":\"exa\",\"tool\":\"query_url\",\"url\":\"https://example.org/\",\"goal\":\" \"}", "\{\"provider\":\"ollama\",\"tool\":\"query_url\",\"goal\":\"price\"}"]) ["\{\"error\":\"json\"}", "\{\"error\":\"provider\"}", "\{\"error\":\"tool\"}", "\{\"error\":\"query\"}", "\{\"error\":\"goal\"}", "\{\"error\":\"url\"}"] := refl
+
+def respond : Capped StdioErr Bytes -> Prod Nat Text := fun (input : Capped StdioErr Bytes) => fold (fun (b : Bytes) => pair 0 (option (jsonPrint (problem "json")) planText (bytesToText b))) (pair 2 (jsonPrint (problem "input_limit"))) (fun (_ : StdioErr) => pair 1 (jsonPrint (problem "stdin"))) input
+
+def lawInput : Path (List (Prod Nat Text)) (map respond [capOk StdioErr Bytes b"bad json", capOver StdioErr Bytes, capErr StdioErr Bytes stdioClosed]) [pair 0 "\{\"error\":\"json\"}", pair 2 "\{\"error\":\"input_limit\"}", pair 1 "\{\"error\":\"stdin\"}"] := refl
+
+def writeReply : Prod Nat Text -> Script ExitCode := fun (r : Prod Nat Text) => scriptBind (Result StdioErr Unit) ExitCode (writeStdout (textToBytes "{second r}\n")) (fun (written : Result StdioErr Unit) => scriptPure ExitCode (resultCase StdioErr Unit ExitCode (fun (_ : StdioErr) => exitCodeOf 1) (fun (_ : Unit) => exitCodeClamp (first r)) written))
+
+def main : Entry := entryOf 16384 0 (scriptBind (Capped StdioErr Bytes) ExitCode (readStdin 16384) (fun (input : Capped StdioErr Bytes) => writeReply (respond input))) (fun (_ : Interrupt) => exit ExitCode (exitCodeOf 130))

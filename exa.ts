@@ -1,21 +1,3 @@
-// A fixed client for Exa's two public methods. No server tools are added to Pi.
-export type WebInput = { query: string; max_results: number } | { url: string };
-
-export function exaRequest(input: WebInput) {
-  const params = "query" in input ? {
-    name: "web_search_exa",
-    arguments: {
-      query: input.query,
-      numResults: input.max_results,
-      objective: "Find primary sources and specific evidence for this query.",
-    },
-  } : {
-    name: "web_fetch_exa",
-    arguments: { urls: [input.url], maxCharacters: 40000 },
-  };
-  return { jsonrpc: "2.0", id: 1, method: "tools/call", params };
-}
-
 function invalid(): never {
   throw new Error("Invalid Exa web response. Try another source.");
 }
@@ -38,9 +20,9 @@ function content(body: string): string {
   return blocks.map(b => b.text).join("\n\n---\n\n").replace(/\r\n/g, "\n").trim();
 }
 
-export function exaResponse(input: WebInput, body: string) {
+export function exaResponse(path: "web_search" | "web_fetch", body: string) {
   const text = content(body);
-  if ("query" in input) {
+  if (path === "web_search") {
     if (!text || /^no (?:search )?results (?:were )?found\b/i.test(text)) return { results: [] };
     const results = text.split(/\n+---\n+(?=Title: )/).map(block => {
       const header = /^Title: ([^\n]*)\nURL: ([^\n]+)/.exec(block);

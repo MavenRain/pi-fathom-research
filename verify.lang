@@ -1,0 +1,22 @@
+-- Only the offline suites belong in the standard verification run.
+def checks : List (List Bytes) := [[b"langc", b"check", b"--json", b"research.lang"], [b"langc", b"fmt", b"--check", b"research.lang"], [b"langc", b"fmt", b"--check", b"verify.lang"], [b"tsc", b"--noEmit"], [b"npm", b"test"], [b"npm", b"run", b"test:pi"]]
+
+def lawSteps : Path (List (List Bytes)) checks [[b"langc", b"check", b"--json", b"research.lang"], [b"langc", b"fmt", b"--check", b"research.lang"], [b"langc", b"fmt", b"--check", b"verify.lang"], [b"tsc", b"--noEmit"], [b"npm", b"test"], [b"npm", b"run", b"test:pi"]] := refl
+
+def status : ProcResult -> ExitCode := fun (r : ProcResult) => fold (fun (n : Nat) (_ _ : Bytes) => exitCodeClamp n) (fun (sig : Nat) (_ _ : Bytes) => option (exitCodeOf 255) (fun (n : Nat) => exitCodeClamp n) (intToNat (intAdd 128 (natToInt sig)))) (fun (_ : FsErr) => exitCodeOf 127) (fun (_ _ : Bytes) => exitCodeOf 124) (exitCodeOf 125) r
+
+def lawCheckStatuses : Path (List Nat) (map (fun (r : ProcResult) => exitCodeNat (status r)) [procExited 0 b"" b"", procExited 7 b"partial" b"bad", procSignaled 15 b"" b"", procSpawnFailed fsNotFound, procTimedOut b"" b"", procOver]) [0, 7, 143, 127, 124, 125] := refl
+
+def logs : ProcResult -> Prod Bytes Bytes := fun (r : ProcResult) => fold (fun (_ : Nat) (out err : Bytes) => pair out err) (fun (_ : Nat) (out err : Bytes) => pair out (bytesConcat err b"check interrupted\n")) (fun (_ : FsErr) => pair b"" b"could not start check\n") (fun (out err : Bytes) => pair out (bytesConcat err b"\ncheck timed out\n")) (pair b"" b"check exceeded its output limit\n") r
+
+def lawLogs : Path (List (Prod Bytes Bytes)) (map logs [procExited 2 b"out" b"detail", procSignaled 15 b"ok" b"", procSpawnFailed fsNotFound, procTimedOut b"before" b"oops", procOver]) [pair b"out" b"detail", pair b"ok" b"check interrupted\n", pair b"" b"could not start check\n", pair b"before" b"oops\ncheck timed out\n", pair b"" b"check exceeded its output limit\n"] := refl
+
+def stop : ExitCode -> Script ExitCode := fun (code : ExitCode) => scriptPure ExitCode code
+
+def afterWrite : Script (Result StdioErr Unit) -> Script ExitCode -> Script ExitCode := fun (step : Script (Result StdioErr Unit)) (next : Script ExitCode) => scriptBind (Result StdioErr Unit) ExitCode step (fun (r : Result StdioErr Unit) => resultCase StdioErr Unit (Script ExitCode) (fun (_ : StdioErr) => stop (exitCodeOf 1)) (fun (_ : Unit) => next) r)
+
+def finish : ProcResult -> Script ExitCode -> Script ExitCode := fun (r : ProcResult) (next : Script ExitCode) => afterWrite (writeStdout (first (logs r))) (afterWrite (writeStderr (second (logs r))) (boolIf (intEq (natToInt (exitCodeNat (status r))) 0) next (stop (status r))))
+
+def runCheck : List Bytes -> Script ExitCode -> Script ExitCode := fun (args : List Bytes) (next : Script ExitCode) => option (afterWrite (writeStderr b"invalid check command\n") (stop (exitCodeOf 126))) (fun (cmd : CmdSpec) => scriptBind ProcResult ExitCode (procRun cmd b"") (fun (r : ProcResult) => finish r next)) (cmdSpec args (durationOf 120000000000) 262144 262144)
+
+def main : Entry := entryOf 3145728 0 (fold runCheck (stop (exitCodeOf 0)) checks) (fun (_ : Interrupt) => exit ExitCode (exitCodeOf 130))

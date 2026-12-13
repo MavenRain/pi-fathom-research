@@ -12,7 +12,7 @@
   "scripts": {
     "start": "pi --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --extension ./index.ts --provider fathom --model fathom-search-4b:latest --tools search_urls,query_url",
     "test": "node --experimental-strip-types --test test/*.test.ts",
-    "check": "tsc --noEmit",
+    "check": "langc run verify.lang main",
     "test:pi": "node --experimental-strip-types --test test/pi.integration.ts",
     "test:exa": "node --experimental-strip-types --test test/exa.integration.ts",
     "exa": "env PI_OFFLINE=1 FATHOM_WEB_PROVIDER=exa npm start --"
